@@ -1,7 +1,10 @@
 import tkinter as tk
-from tkinter import messagebox
+from pathlib import Path
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+
+from cartridge import carregar_rom
 
 
 def criar_janela():
@@ -19,7 +22,49 @@ def criar_janela():
         return menu
 
     arquivo = adicionar_menu("Arquivo")
-    arquivo.add_command(label="Abrir ROM…", state=tk.DISABLED)
+    cpu = None
+    caminho_log = Path(__file__).with_name("nestest.log")
+    painel = tk.StringVar()
+    leitura = tk.Label(janela, textvariable=painel, bg="#101010", fg="white",
+                       justify="left", font=("Consolas", 11))
+
+    def mostrar_cpu(instrucao):
+        painel.set(f"{instrucao}\nPC {cpu.pc:04X}   SP {cpu.sp:02X}\n"
+                   f"A {cpu.a:02X}   X {cpu.x:02X}   Y {cpu.y:02X}   P {cpu.status:02X}")
+
+    def avancar(event=None):
+        if cpu is None:
+            return
+        try:
+            with caminho_log.open("a", encoding="utf-8", newline="\n", buffering=1) as log:
+                mostrar_cpu(cpu.step(log))
+        except (OSError, ValueError) as erro:
+            mostrar_cpu(str(erro))
+
+    def abrir_rom():
+        nonlocal cpu
+        caminho = filedialog.askopenfilename(
+            parent=janela, title="Abrir ROM de NES",
+            filetypes=[("ROM de NES", "*.nes"), ("Todos os arquivos", "*.*")],
+        )
+        if not caminho:
+            return
+        try:
+            nova_cpu = carregar_rom(caminho)
+            caminho_log.write_text("", encoding="utf-8")
+            cpu = nova_cpu
+        except (OSError, ValueError) as erro:
+            messagebox.showerror("Erro ao abrir ROM", str(erro), parent=janela)
+            return
+        janela.title(f"Emulador NES — {Path(caminho).name}")
+        mostrar_cpu("ROM pronta · F7 para avançar")
+        leitura.pack(padx=8, pady=8, anchor="nw")
+        arquivo.entryconfigure("Executar instrução", state=tk.NORMAL)
+
+    arquivo.add_command(label="Abrir ROM…", command=abrir_rom)
+    arquivo.add_command(label="Executar instrução", accelerator="F7",
+                        command=avancar, state=tk.DISABLED)
+    janela.bind("<F7>", avancar)
     arquivo.add_separator()
     arquivo.add_command(label="Sair", command=janela.destroy)
 
