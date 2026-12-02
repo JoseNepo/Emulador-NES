@@ -31,10 +31,15 @@ def format_line(cpu, start, op, mode, address):
         operand = "A"
     if mode and mode not in (CPU.immediate, CPU.relative) and op not in ("JSR", "JMP"):
         # Convenção do rastreamento nestest para a inspeção da faixa de E/S.
-        value = 255 if cpu.prg_loaded and 0x4000 <= address <= 0x4017 else mem[address]
+        if cpu.prg_loaded and 0x2000 <= address < 0x4000:
+            value = mem.ppu.register_read(address & 7, peek=True)
+        else:
+            value = 255 if cpu.prg_loaded and 0x4000 <= address <= 0x4017 else mem[address]
         operand += f" = {value:02X}"
     marker = " " if mem[start] in OFFICIAL else "*"
     assembly = f"{start:04X}  {raw:<8} {marker}{op} {operand}"
     scanline, dot = divmod((cpu.cycles * 3) % (262 * 341), 341)
+    if cpu.prg_loaded:
+        scanline, dot = mem.ppu.scanline, mem.ppu.dot
     return (f"{assembly:<48}A:{cpu.a:02X} X:{cpu.x:02X} Y:{cpu.y:02X} "
             f"P:{cpu.status:02X} SP:{cpu.sp:02X} PPU:{scanline:3},{dot:3} CYC:{cpu.cycles}")

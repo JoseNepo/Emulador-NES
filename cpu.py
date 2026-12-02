@@ -4,14 +4,14 @@ C, Z, I, D, B, U, V, N = (1 << i for i in range(8))
 
 
 class CPU:
-    def __init__(self):
-        self.memory = bytearray(65536)
+    def __init__(self, bus=None):
+        self.memory = bytearray(65536) if bus is None else bus
         self.a = self.x = self.y = 0
         self.sp = 0xFD
         self.status = U | I
         self.pc = 0
         self.cycles = 7
-        self.prg_loaded = False
+        self.prg_loaded = bus is not None
 
     def fetch(self):
         value = self.memory[self.pc]
@@ -82,10 +82,19 @@ class CPU:
         return self.memory[0x100 + self.sp]
 
     def write(self, address, value):
-        if not self.prg_loaded or address < 0x8000:
-            self.memory[address] = value
+        self.memory[address] = value
 
     def step(self, log=None):
+        ppu = self.memory.ppu if self.prg_loaded else None
+        if ppu and ppu.nmi:
+            ppu.nmi = False
+            self.push(self.pc >> 8)
+            self.push(self.pc)
+            self.push((self.status | U) & ~B)
+            self.flag(I, True)
+            self.pc = self.pointer(0xfffa)
+            self.cycles += 7
+            ppu.tick(21)
         start = self.pc
         opcode = self.memory[start]
         if opcode not in OPCODES:
@@ -191,6 +200,13 @@ class CPU:
             self.pc = self.pointer(0xFFFE)
         # NOP consome apenas o opcode.
         self.cycles += cycles
+        if ppu:
+            if self.memory.dma_pending:
+                stall = 513 + (self.cycles & 1)
+                self.cycles += stall
+                cycles += stall
+                self.memory.dma_pending = False
+            ppu.tick(cycles * 3)
         return OPCODES[opcode][0]
 
 
