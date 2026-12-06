@@ -1,4 +1,5 @@
 import json
+import webbrowser
 from time import perf_counter
 import tkinter as tk
 from tkinter import ttk
@@ -9,7 +10,7 @@ import customtkinter as ctk
 
 from cartridge import carregar_rom
 from audio import Audio
-from controller import BUTTONS, DEFAULT_KEYS
+from controller import BUTTONS, DEFAULT_KEYS, Xbox
 from ppu import RGB
 
 
@@ -33,9 +34,16 @@ def criar_janela():
     janela.bind("<Destroy>", lambda event: audio.stop() if event.widget is janela else None, add="+")
     config = Path(__file__).with_name("controles.json")
     teclas = list(DEFAULT_KEYS)
+    xbox = Xbox()
+    jogador_xbox = 0
+    teclado = [0, 0]
     if config.exists():
         try:
             dados = json.loads(config.read_text(encoding="utf-8"))
+            if isinstance(dados, dict):
+                if dados.get("xbox") in (0, 1, 2):
+                    jogador_xbox = int(dados["xbox"])
+                dados = dados.get("teclas")
             if (isinstance(dados, list) and len(dados) == len(teclas)
                     and all(isinstance(k, str) and k for k in dados)
                     and len(set(dados)) == len(teclas)):
@@ -44,6 +52,7 @@ def criar_janela():
             pass
 
     def soltar_controles(event=None):
+        teclado[:] = [0, 0]
         if cpu:
             for controle in cpu.memory.controllers:
                 controle.buttons = 0
@@ -52,7 +61,10 @@ def criar_janela():
         nome = event.keysym.lower()
         if cpu and nome in teclas:
             jogador, indice = divmod(teclas.index(nome), 8)
-            cpu.memory.controllers[jogador].set_button(indice, pressionada)
+            if pressionada:
+                teclado[jogador] |= 1 << indice
+            else:
+                teclado[jogador] &= ~(1 << indice)
 
     janela.bind("<KeyPress>", lambda event: tecla(event, True))
     janela.bind("<KeyRelease>", lambda event: tecla(event, False))
@@ -92,11 +104,16 @@ def criar_janela():
         if cpu is None or not rodando.get():
             return
         try:
+            botoes = teclado.copy()
+            if jogador_xbox and janela.focus_displayof() and janela.focus_displayof().winfo_toplevel() == janela:
+                botoes[jogador_xbox - 1] |= xbox.read()
+            for controle, estado in zip(cpu.memory.controllers, botoes):
+                controle.buttons = estado
             cpu.run_frame()
         except ValueError as erro:
             rodando.set(False)
             alternar_execucao()
-            mostrar_cpu(str(erro))
+            messagebox.showerror("Erro na execução", str(erro), parent=janela)
             return
         if audio.error:
             erro = audio.error
@@ -118,30 +135,10 @@ def criar_janela():
                 audio.start(cpu.memory.apu)
             except OSError as erro:
                 messagebox.showwarning("Som indisponível", str(erro), parent=janela)
-            leitura.pack_forget()
             proximo_quadro = perf_counter()
             executar_quadro()
         else:
             audio.stop()
-            leitura.pack(side="bottom")
-    caminho_log = Path(__file__).with_name("nestest.log")
-    painel = tk.StringVar()
-    leitura = tk.Label(janela, textvariable=painel, bg="#101010", fg="white",
-                       justify="left", font=("Consolas", 11))
-
-    def mostrar_cpu(instrucao):
-        painel.set(f"{instrucao}\nPC {cpu.pc:04X}   SP {cpu.sp:02X}\n"
-                   f"A {cpu.a:02X}   X {cpu.x:02X}   Y {cpu.y:02X}   P {cpu.status:02X}")
-
-    def avancar(event=None):
-        if cpu is None or rodando.get():
-            return
-        try:
-            with caminho_log.open("a", encoding="utf-8", newline="\n", buffering=1) as log:
-                mostrar_cpu(cpu.step(log))
-            desenhar()
-        except (OSError, ValueError) as erro:
-            mostrar_cpu(str(erro))
 
     def abrir_rom():
         nonlocal cpu
@@ -152,25 +149,17 @@ def criar_janela():
         if not caminho:
             return
         try:
-            nova_cpu = carregar_rom(caminho)
-            caminho_log.write_text("", encoding="utf-8")
-            cpu = nova_cpu
+            cpu = carregar_rom(caminho)
         except (OSError, ValueError) as erro:
             messagebox.showerror("Erro ao abrir ROM", str(erro), parent=janela)
             return
         janela.title(f"Emulador NES — {Path(caminho).name}")
-        rodando.set(False)
-        alternar_execucao()
-        mostrar_cpu("ROM pronta · F7 para avançar")
-        leitura.pack(padx=8, pady=8, anchor="nw")
-        arquivo.entryconfigure("Executar instrução", state=tk.NORMAL)
+        soltar_controles()
         arquivo.entryconfigure("Executar continuamente", state=tk.NORMAL)
-        desenhar()
+        rodando.set(True)
+        alternar_execucao()
 
     arquivo.add_command(label="Abrir ROM…", command=abrir_rom)
-    arquivo.add_command(label="Executar instrução", accelerator="F7",
-                        command=avancar, state=tk.DISABLED)
-    janela.bind("<F7>", avancar)
     arquivo.add_checkbutton(label="Executar continuamente", variable=rodando,
                             command=alternar_execucao, state=tk.DISABLED)
     arquivo.add_separator()
@@ -241,7 +230,7 @@ def criar_janela():
                 return
             nome = event.keysym.lower()
             if nome != "escape":
-                if nome in ("f7", "??", "tab") or (nome in escolhas and escolhas[alvo] != nome):
+                if nome in ("??", "tab") or (nome in escolhas and escolhas[alvo] != nome):
                     aviso.set("Tecla reservada ou em uso. Escolha outra.")
                     return "break"
                 escolhas[alvo] = nome
@@ -251,12 +240,16 @@ def criar_janela():
             return "break"
 
         def salvar():
+            nonlocal jogador_xbox
             try:
-                config.write_text(json.dumps(escolhas), encoding="utf-8")
+                dados = {"teclas": escolhas, "xbox": seletor.current()}
+                config.write_text(json.dumps(dados), encoding="utf-8")
             except OSError as erro:
                 messagebox.showerror("Erro ao salvar controles", str(erro), parent=dialogo)
                 return
+            jogador_xbox = seletor.current()
             teclas[:] = escolhas
+            soltar_controles()
             dialogo.destroy()
 
         for linha, nome in enumerate(BUTTONS, 1):
@@ -270,21 +263,35 @@ def criar_janela():
                 botoes.append(botao)
         atualizar()
         dialogo.bind("<KeyPress>", capturar)
-        ttk.Label(dialogo, textvariable=aviso).grid(row=9, columnspan=3, pady=10)
-        ttk.Button(dialogo, text="Cancelar", command=dialogo.destroy).grid(row=10, column=1, pady=8)
-        ttk.Button(dialogo, text="Salvar", command=salvar).grid(row=10, column=2, pady=8)
+        ttk.Label(dialogo, text="Xbox").grid(row=9, column=0, padx=12, sticky="w")
+        seletor = ttk.Combobox(dialogo, state="readonly",
+                               values=("Desativado", "Jogador 1", "Jogador 2"))
+        seletor.current(jogador_xbox)
+        seletor.grid(row=9, column=1, columnspan=2, sticky="ew", padx=6, pady=8)
+        ttk.Label(dialogo, text="A/B · View = Select · Menu = Start · Direcional ou analógico esquerdo").grid(
+            row=10, columnspan=3, padx=12)
+        ttk.Label(dialogo, textvariable=aviso).grid(row=11, columnspan=3, pady=10)
+        ttk.Button(dialogo, text="Cancelar", command=dialogo.destroy).grid(row=12, column=1, pady=8)
+        ttk.Button(dialogo, text="Salvar", command=salvar).grid(row=12, column=2, pady=8)
 
     opcoes.add_command(label="Configurar controles…", command=configurar_controles)
 
     ajuda = adicionar_menu("Ajuda")
-    ajuda.add_command(
-        label="Sobre o emulador",
-        command=lambda: messagebox.showinfo(
-            "Sobre o emulador",
-            "Emulador de NES em desenvolvimento, feito em Python com CustomTkinter.",
-            parent=janela,
-        ),
-    )
+    def sobre():
+        dialogo = tk.Toplevel(janela)
+        dialogo.title("Sobre o emulador")
+        dialogo.transient(janela)
+        dialogo.resizable(False, False)
+        ttk.Label(dialogo, text="Emulador NES", font=("Segoe UI", 14, "bold")).pack(pady=(16, 4))
+        ttk.Label(dialogo, text="Emulador de NES em desenvolvimento, feito em Python com CustomTkinter.").pack(padx=18)
+        perfil = "https://github.com/JoseNepo"
+        link = tk.Label(dialogo, text=perfil, fg="#075aba", cursor="hand2",
+                        font=("Segoe UI", 10, "underline"), takefocus=True)
+        link.pack(pady=16)
+        link.bind("<Button-1>", lambda event: webbrowser.open(perfil))
+        link.bind("<Return>", lambda event: webbrowser.open(perfil))
+
+    ajuda.add_command(label="Sobre o emulador", command=sobre)
     return janela
 
 
