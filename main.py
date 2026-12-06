@@ -1,10 +1,13 @@
+import json
 import tkinter as tk
+from tkinter import ttk
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
 from cartridge import carregar_rom
+from controller import BUTTONS, DEFAULT_KEYS
 from ppu import RGB
 
 
@@ -24,6 +27,32 @@ def criar_janela():
 
     arquivo = adicionar_menu("Arquivo")
     cpu = None
+    config = Path(__file__).with_name("controles.json")
+    teclas = list(DEFAULT_KEYS)
+    if config.exists():
+        try:
+            dados = json.loads(config.read_text(encoding="utf-8"))
+            if (isinstance(dados, list) and len(dados) == len(teclas)
+                    and all(isinstance(k, str) and k for k in dados)
+                    and len(set(dados)) == len(teclas)):
+                teclas = dados
+        except (OSError, ValueError):
+            pass
+
+    def soltar_controles(event=None):
+        if cpu:
+            for controle in cpu.memory.controllers:
+                controle.buttons = 0
+
+    def tecla(event, pressionada):
+        nome = event.keysym.lower()
+        if cpu and nome in teclas:
+            jogador, indice = divmod(teclas.index(nome), 8)
+            cpu.memory.controllers[jogador].set_button(indice, pressionada)
+
+    janela.bind("<KeyPress>", lambda event: tecla(event, True))
+    janela.bind("<KeyRelease>", lambda event: tecla(event, False))
+    janela.bind("<FocusOut>", soltar_controles)
     rodando = tk.BooleanVar(value=False)
     depurar_tiles = tk.BooleanVar(value=False)
     tela = tk.Label(janela, bg="#101010", borderwidth=0)
@@ -139,7 +168,73 @@ def criar_janela():
     som.add_command(label="Volume", state=tk.DISABLED)
 
     opcoes = adicionar_menu("Opções")
-    opcoes.add_command(label="Configurar controles…", state=tk.DISABLED)
+    def configurar_controles():
+        soltar_controles()
+        dialogo = tk.Toplevel(janela)
+        dialogo.title("Configurar controles")
+        dialogo.transient(janela)
+        dialogo.resizable(False, False)
+        dialogo.grab_set()
+        dialogo.focus_set()
+        escolhas = teclas.copy()
+        botoes = []
+        alvo = None
+        aviso = tk.StringVar(value="Clique em um botão e pressione a nova tecla.")
+        nomes = {"return": "Enter", "shift_r": "Shift direito", "shift_l": "Shift esquerdo",
+                 "up": "↑", "down": "↓", "left": "←", "right": "→", "space": "Espaço"}
+
+        def atualizar():
+            for botao, nome in zip(botoes, escolhas):
+                botao.configure(text=nomes.get(nome, nome.upper()))
+
+        def escolher(indice):
+            nonlocal alvo
+            alvo = indice
+            atualizar()
+            botoes[indice].configure(text="Pressione…")
+            aviso.set("Pressione uma tecla ou Esc para cancelar.")
+            dialogo.focus_set()
+
+        def capturar(event):
+            nonlocal alvo
+            if alvo is None:
+                return
+            nome = event.keysym.lower()
+            if nome != "escape":
+                if nome in ("f7", "??", "tab") or (nome in escolhas and escolhas[alvo] != nome):
+                    aviso.set("Tecla reservada ou em uso. Escolha outra.")
+                    return "break"
+                escolhas[alvo] = nome
+            alvo = None
+            atualizar()
+            aviso.set("Clique em Salvar para aplicar as alterações.")
+            return "break"
+
+        def salvar():
+            try:
+                config.write_text(json.dumps(escolhas), encoding="utf-8")
+            except OSError as erro:
+                messagebox.showerror("Erro ao salvar controles", str(erro), parent=dialogo)
+                return
+            teclas[:] = escolhas
+            dialogo.destroy()
+
+        for linha, nome in enumerate(BUTTONS, 1):
+            ttk.Label(dialogo, text=nome).grid(row=linha, column=0, padx=12, sticky="w")
+        for jogador in range(2):
+            ttk.Label(dialogo, text=f"Jogador {jogador + 1}").grid(row=0, column=jogador + 1, pady=10)
+            for linha in range(8):
+                indice = jogador * 8 + linha
+                botao = ttk.Button(dialogo, width=16, command=lambda i=indice: escolher(i))
+                botao.grid(row=linha + 1, column=jogador + 1, padx=6, pady=2)
+                botoes.append(botao)
+        atualizar()
+        dialogo.bind("<KeyPress>", capturar)
+        ttk.Label(dialogo, textvariable=aviso).grid(row=9, columnspan=3, pady=10)
+        ttk.Button(dialogo, text="Cancelar", command=dialogo.destroy).grid(row=10, column=1, pady=8)
+        ttk.Button(dialogo, text="Salvar", command=salvar).grid(row=10, column=2, pady=8)
+
+    opcoes.add_command(label="Configurar controles…", command=configurar_controles)
 
     ajuda = adicionar_menu("Ajuda")
     ajuda.add_command(

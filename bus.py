@@ -1,6 +1,7 @@
 """Barramento da CPU do NES com cartucho NROM."""
 
 from ppu import PPU
+from controller import Controller
 
 
 class Bus:
@@ -8,6 +9,7 @@ class Bus:
         self.cartridge = cartridge
         self.ram = bytearray(0x800)
         self.ppu = PPU(cartridge)
+        self.controllers = (Controller(), Controller())
         self.dma_pending = False
         self.io_registers = bytearray(0x18)
 
@@ -18,6 +20,8 @@ class Bus:
             return self.ram[address & 0x7FF]
         if address < 0x4000:
             return self.ppu.register_read(address & 7)
+        if address in (0x4016, 0x4017):
+            return 0x40 | self.controllers[address - 0x4016].read()
         if address < 0x4018:
             return self.io_registers[address - 0x4000]
         if address >= 0x6000:
@@ -35,6 +39,9 @@ class Bus:
             for offset in range(256):
                 self.ppu.register_write(4, self[(value << 8) + offset])
             self.dma_pending = True
+        elif address == 0x4016:
+            for controller in self.controllers:
+                controller.write(value)
         elif address < 0x4018:
             self.io_registers[address - 0x4000] = value
         elif address >= 0x6000:
