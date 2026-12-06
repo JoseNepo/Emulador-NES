@@ -20,7 +20,7 @@ class MMC3(NROM):
         prg = [r[6] & 63, r[7] & 63, -2, -1]
         if self.select & 0x40:
             prg[0], prg[2] = prg[2], prg[0]
-        self.prg_offsets = [(bank * 8192) % len(self.prg_rom) for bank in prg]
+        self.program[:] = [self.prg_pages[bank % len(self.prg_pages)] for bank in prg]
         tiles = [r[0] & 254, r[0] | 1, r[1] & 254, r[1] | 1, *r[2:6]]
         if self.select & 0x80:
             tiles = tiles[4:] + tiles[:4]
@@ -29,8 +29,7 @@ class MMC3(NROM):
     def cpu_read(self, address):
         if address < 0x8000:
             return self.prg_ram[address - 0x6000] if self.ram_control & 128 else 0
-        offset = self.prg_offsets[(address - 0x8000) >> 13]
-        return self.prg_rom[offset + (address & 0x1fff)]
+        return self.program[(address >> 13) - 4][address & 8191]
 
     def cpu_write(self, address, value):
         if address < 0x8000:

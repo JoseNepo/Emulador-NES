@@ -13,15 +13,20 @@ class CPU:
         self.cycles = 7
         self.defer_nmi = False
         self.prg_loaded = bus is not None
+        self.program = bus.cartridge.program if bus is not None else None
 
     def fetch(self):
-        value = self.memory[self.pc]
+        pc = self.pc
+        if pc >= 0x8000 and self.program:
+            value = self.program[(pc >> 13) - 4][pc & 8191]
+        else:
+            value = self.memory[pc]
         self.pc = (self.pc + 1) & 0xFFFF
         return value
 
     def immediate(self):
         address = self.pc
-        self.fetch()
+        self.pc = (address + 1) & 0xffff
         return address
 
     def zero_page(self):
@@ -70,8 +75,7 @@ class CPU:
 
     def nz(self, value):
         value &= 255
-        self.flag(Z, value == 0)
-        self.flag(N, value & N)
+        self.status = (self.status & 0x7d) | (value & N) | (Z if value == 0 else 0)
         return value
 
     def push(self, value):
@@ -87,21 +91,51 @@ class CPU:
 
     def run_frame(self):
         ppu = self.memory.ppu
-        apu = self.memory.apu
         frame = ppu.frame
         while ppu.frame == frame:
             start = self.pc
             op = self.step()
-            # JMP para si mesmo em ROM fixa: cada repetição custa três ciclos.
-            # Pare antes de mudar de linha ou de atender uma interrupção.
-            if (op == "JMP" and self.pc == start and 0x8000 <= start <= 0xfffd
-                    and self.memory[start] == 0x4c and self.status & I
-                    and not ppu.nmi and ppu.dot > 0):
-                repeats = (339 - ppu.dot) // 9
-                if repeats > 0:
-                    self.cycles += repeats * 3
-                    ppu.tick(repeats * 9)
-                    apu.tick(repeats * 3)
+            if ppu.frame != frame:
+                break
+            if op == "JMP" and self.pc == start and 0x8000 <= start <= 0xfffd:
+                if self.memory[start] == 0x4c:
+                    self.skip_wait(3)
+            elif op in ("BEQ", "BNE") and self.pc == start - 2 and 0x8002 <= start <= 0xfffd:
+                # LDA zp seguido de desvio para o próprio LDA. Apenas a CPU
+                # escreve na RAM interna. Confira o estado antes de repetir.
+                if self.memory[self.pc] == 0xa5:
+                    value = self.memory.ram[self.memory[self.pc + 1]]
+                    flags = (value & N) | (Z if value == 0 else 0)
+                    if self.a == value and self.status & (N | Z) == flags:
+                        self.skip_wait(6 + ((start + 2) >> 8 != self.pc >> 8))
+
+    def skip_wait(self, period):
+        ppu = self.memory.ppu
+        apu = self.memory.apu
+        if ppu.nmi or ppu.dot == 0:
+            return
+        # Não atravesse uma possível IRQ do MMC3 ou da APU.
+        limit = 339
+        # Em blocos menores que um quarto de quadro da APU, pare antes
+        # do VBlank ou da linha de pré-renderização que encerra o quadro.
+        if self.status & I or (not apu.reg[16] & 128 and apu.reg[23] & 192
+                              and not apu.frame_irq and not apu.dmc_irq
+                              and not self.memory.cartridge.irq
+                              and not (ppu.clock_irq and self.memory.cartridge.irq_enabled)):
+            boundary = 241 if ppu.scanline < 241 else 261
+            limit = min(18000, (boundary - ppu.scanline) * 341 - 1)
+        if not self.status & I:
+            if apu.frame_irq or apu.dmc_irq or self.memory.cartridge.irq or (apu.remaining and apu.reg[16] & 128):
+                return
+            if ppu.clock_irq and self.memory.cartridge.irq_enabled and ppu.dot < 325:
+                limit = 256 if ppu.dot < 257 else (ppu.irq_dots[0] - 1 if ppu.irq_dots else 339)
+            if apu.phase == 3 and not apu.reg[23] & 192:
+                limit = min(limit, ppu.dot + 3 * (29828 - apu.elapsed))
+        cycles = (limit - ppu.dot) // (period * 3) * period
+        if cycles > 0:
+            self.cycles += cycles
+            ppu.tick(cycles * 3)
+            apu.tick(cycles)
 
     def step(self, log=None):
         ppu = self.memory.ppu if self.prg_loaded else None
@@ -120,14 +154,19 @@ class CPU:
             apu.tick(7)
         self.defer_nmi = False
         start = self.pc
-        opcode = self.memory[start]
+        if start >= 0x8000 and self.program:
+            opcode = self.program[(start >> 13) - 4][start & 8191]
+        else:
+            opcode = self.memory[start]
         if opcode not in OPCODES:
             raise ValueError(f"Opcode ${opcode:02X} sem suporte em ${start:04X}.")
-        op, mode = OPCODES[opcode]
+        op, mode, cycles, page_index = DECODE[opcode]
         self.pc = (start + 1) & 0xffff
         address = mode(self) if mode else None
         next_pc = self.pc
-        cycles = instruction_cycles(self, op, mode, address, start)
+        if page_index:
+            index = self.x if page_index == "x" else self.y
+            cycles += (address & 255) < index
         if log is not None:
             from trace_nes import format_line
             log.write(format_line(self, start, op, mode, address) + "\n")
@@ -232,12 +271,11 @@ class CPU:
                 self.memory.dma_pending = False
             # A CPU consulta as interrupções antes do último ciclo da instrução.
             # Uma borda tardia só será atendida após a instrução seguinte.
-            ppu.tick(cycles * 3 - 3)
             pending = ppu.nmi
-            ppu.tick(3)
-            self.defer_nmi = ppu.nmi and not pending
+            ppu.tick(cycles * 3)
+            self.defer_nmi = not pending and ppu.nmi and ppu.scanline == 241 and ppu.dot <= 3
             apu.tick(cycles)
-        return OPCODES[opcode][0]
+        return op if opcode in OFFICIAL else OPCODES[opcode][0]
 
 
 TRANSFERS = dict(TAX=("a", "x"), TAY=("a", "y"), TXA=("x", "a"),
@@ -307,17 +345,19 @@ BASE_CYCLES = {None:2, CPU.immediate:2, CPU.relative:2, CPU.zero_page:3,
 FIXED_CYCLES = dict(JSR=6, RTS=6, RTI=6, BRK=7, PHP=3, PHA=3, PLA=4, PLP=4)
 
 
-def instruction_cycles(cpu, op, mode, address, start):
+def decode(op, mode):
     if op == "JMP":
-        return 5 if mode == CPU.indirect else 3
-    if op in FIXED_CYCLES:
-        return FIXED_CYCLES[op]
-    cycles = BASE_CYCLES[mode]
-    modifies = op in ("ASL", "LSR", "ROL", "ROR", "INC", "DEC") or op in COMBINED
-    if modifies and mode:
+        return op, mode, 5 if mode == CPU.indirect else 3, None
+    cycles = FIXED_CYCLES.get(op, BASE_CYCLES[mode])
+    if op in MODIFY_OPS and mode:
         cycles += 2
+    page_index = None
     if mode in (CPU.absolute_x, CPU.absolute_y, CPU.indirect_indexed):
-        index = cpu.x if mode == CPU.absolute_x else cpu.y
-        if modifies or op == "STA" or (address & 255) < index:
+        if op in MODIFY_OPS or op == "STA":
             cycles += 1
-    return cycles
+        else:
+            page_index = "x" if mode == CPU.absolute_x else "y"
+    return op, mode, cycles, page_index
+
+
+DECODE = {code: decode(op, mode) for code, (op, mode) in OPCODES.items()}

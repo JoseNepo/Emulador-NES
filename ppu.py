@@ -29,6 +29,7 @@ class PPU:
         self.tables = bytearray(4096 if cart.mirroring == "four-screen" else 2048)
         self.palette = bytearray(32)
         self.oam = bytearray(256)
+        self.sprite_key = None
         self.framebuffer = bytearray(256 * 240)
         self.ctrl = self.mask = self.status = self.oam_addr = 0
         self.v = self.t = self.fine_x = 0
@@ -66,7 +67,6 @@ class PPU:
         elif address < 0x3f00:
             index = self.table_index(address)
             if self.tables[index] != value:
-                self.background_cache.clear()
                 self.tables[index] = value
         else:
             self.palette[self.palette_index(address)] = value & 63
@@ -146,31 +146,39 @@ class PPU:
                 pixels[start:start + 8] = bytes((0x0f, 0, 16, 32)[p] for p in self.tile_row(tile * 16 + row))
         return pixels
 
-    def background(self):
-        if not self.mask & 8:
-            return bytes(256)
-        key = (self.cart.chr_bank, self.cart.mirroring, self.v, self.fine_x, self.ctrl & 16, self.mask & 2)
+    def background_row(self, v):
+        # A chave contém apenas a linha de tiles e os atributos usados.
+        # Assim, atualizar o placar não invalida o restante do cenário.
+        start = self.table_index(v & 0xfe0)
+        attr = self.table_index(0x3c0 | (v & 0xc00) | ((v >> 4) & 56))
+        tiles = bytes(self.tables[start:start + 32])
+        attributes = bytes(self.tables[attr:attr + 8])
+        shift = (v >> 4) & 4
+        base = (self.ctrl & 16) * 256 + (v >> 12)
+        key = (self.cart.chr_bank, base, shift, tiles, attributes)
         cached = self.background_cache.get(key)
         if cached is not None:
             return cached
-        v = self.v
         pixels = bytearray()
-        for _ in range(33 if self.fine_x else 32):
-            tile = self.read(0x2000 | (v & 0xfff))
-            attr = self.read(0x23c0 | (v & 0xc00) | ((v >> 4) & 56) | ((v >> 2) & 7))
-            palette = (attr >> (((v >> 4) & 4) | (v & 2))) & 3
-            row = self.tile_row((self.ctrl & 16) * 256 + tile * 16 + (v >> 12))
-            pixels.extend(row.translate(TILE_PALETTES[palette]))
-            v = (v ^ 0x41f) if v & 31 == 31 else v + 1
-        result = pixels[self.fine_x:self.fine_x + 256]
-        if not self.mask & 2:
-            result[:8] = bytes(8)
-        # A CHR-RAM pode mudar diretamente pelo cartucho.
+        for col, tile in enumerate(tiles):
+            palette = (attributes[col >> 2] >> (shift | (col & 2))) & 3
+            pixels.extend(self.tile_row(base + tile * 16).translate(TILE_PALETTES[palette]))
         if isinstance(self.cart.chr, bytes):
-            if len(self.background_cache) >= 2048:
+            if len(self.background_cache) >= 4096:
                 self.background_cache.clear()
-            self.background_cache[key] = result
-        return result
+            self.background_cache[key] = pixels
+        return pixels
+
+    def background(self):
+        if not self.mask & 8:
+            return bytes(256)
+        offset = (self.v & 31) * 8 + self.fine_x
+        pixels = self.background_row(self.v)[offset:]
+        if offset:
+            pixels.extend(self.background_row(self.v ^ 0x400)[:offset])
+        if not self.mask & 2:
+            pixels[:8] = bytes(8)
+        return pixels
 
     def render_line(self):
         bg = self.background()
@@ -184,14 +192,22 @@ class PPU:
             palette = bytes(value & mask for value in palette)
         self.framebuffer[start:start + 256] = colors.translate(palette)
 
+    def sprites_on_line(self, line, height):
+        key = (bytes(self.oam[::4]), height)
+        if key != self.sprite_key:
+            self.sprite_key = key
+            self.sprite_lines = [[] for _ in range(263)]
+            for index, y in enumerate(key[0]):
+                for row in range(y + 1, min(y + height + 1, 263)):
+                    self.sprite_lines[row].append(index * 4)
+        return self.sprite_lines[line]
+
     def render_sprites(self, bg, colors):
         height = 16 if self.ctrl & 32 else 8
         count = 0
         occupied = bytearray(256)
-        for i in range(0, 256, 4):
+        for i in self.sprites_on_line(self.scanline, height):
             row = self.scanline - self.oam[i] - 1
-            if not 0 <= row < height:
-                continue
             tile, attr, x = self.oam[i+1:i+4]
             if count == 8:
                 self.status |= 32
@@ -231,12 +247,8 @@ class PPU:
         # da próxima linha e pelo retorno às buscas do fundo no ciclo 325.
         background = bool(self.ctrl & 16)
         if self.ctrl & 32:
-            sprites = []
-            for i in range(0, 256, 4):
-                if 0 <= self.scanline - self.oam[i] < 16:
-                    sprites.append(bool(self.oam[i + 1] & 1))
-                    if len(sprites) == 8:
-                        break
+            indices = self.sprites_on_line(self.scanline + 1, 16)
+            sprites = [bool(self.oam[i + 1] & 1) for i in indices[:8]]
             sprites.extend([True] * (8 - len(sprites)))
         else:
             sprites = [bool(self.ctrl & 8)] * 8

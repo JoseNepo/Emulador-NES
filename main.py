@@ -98,6 +98,11 @@ def criar_janela():
 
     tela.bind("<Configure>", lambda event: desenhar())
 
+    def agendar_apos_redesenho():
+        nonlocal tarefa
+        # Devolva o controle ao Tk antes de emular outro quadro atrasado.
+        tarefa = janela.after(0, executar_quadro)
+
     def executar_quadro():
         nonlocal tarefa, proximo_quadro
         tarefa = None
@@ -121,9 +126,14 @@ def criar_janela():
             messagebox.showwarning("Som indisponível", str(erro), parent=janela)
         desenhar()
         agora = perf_counter()
-        proximo_quadro = max(agora, proximo_quadro + 1 / 60.1)
+        # Compense atrasos curtos do agendador sem acumular quadros após uma pausa.
+        intervalo = 1 / 60.1
+        proximo_quadro = max(agora - intervalo, proximo_quadro + intervalo)
         atraso = round((proximo_quadro - agora) * 1000)
-        tarefa = janela.after(atraso, executar_quadro) if atraso else janela.after_idle(executar_quadro)
+        if atraso > 0:
+            tarefa = janela.after(atraso, executar_quadro)
+        else:
+            tarefa = janela.after_idle(agendar_apos_redesenho)
 
     def alternar_execucao():
         nonlocal tarefa, proximo_quadro
