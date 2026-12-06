@@ -1,4 +1,5 @@
 import json
+from time import perf_counter
 import tkinter as tk
 from tkinter import ttk
 from pathlib import Path
@@ -61,33 +62,37 @@ def criar_janela():
     tela = tk.Label(janela, bg="#101010", borderwidth=0)
     tela.pack(fill="both", expand=True)
     tarefa = None
+    proximo_quadro = 0
+    ultima_imagem = None
 
     def desenhar():
+        nonlocal ultima_imagem
         if cpu is None:
             return
         ppu = cpu.memory.ppu
-        pixels = ppu.patterns() if depurar_tiles.get() else ppu.framebuffer
+        pixels = bytes(ppu.patterns() if depurar_tiles.get() else ppu.framebuffer)
         altura = len(pixels) // 256
-        canais = [bytes(pixels).translate(RGB[i::3] + bytes(192)) for i in range(3)]
+        escala = max(1, min(tela.winfo_width() // 256, tela.winfo_height() // altura))
+        if ultima_imagem == (pixels, escala):
+            return
+        ultima_imagem = pixels, escala
+        canais = [pixels.translate(RGB[i::3] + bytes(192)) for i in range(3)]
         rgb = bytearray(len(pixels) * 3)
         for i, canal in enumerate(canais):
             rgb[i::3] = canal
         imagem = tk.PhotoImage(data=f"P6\n256 {altura}\n255\n".encode() + rgb, format="PPM")
-        escala = max(1, min(tela.winfo_width() // 256, tela.winfo_height() // altura))
-        tela.imagem = imagem.zoom(escala)
+        tela.imagem = imagem if escala == 1 else imagem.zoom(escala)
         tela.configure(image=tela.imagem)
 
     tela.bind("<Configure>", lambda event: desenhar())
 
     def executar_quadro():
-        nonlocal tarefa
+        nonlocal tarefa, proximo_quadro
         tarefa = None
         if cpu is None or not rodando.get():
             return
-        quadro = cpu.memory.ppu.frame
         try:
-            while cpu.memory.ppu.frame == quadro:
-                cpu.step()
+            cpu.run_frame()
         except ValueError as erro:
             rodando.set(False)
             alternar_execucao()
@@ -98,10 +103,13 @@ def criar_janela():
             audio.error = None
             messagebox.showwarning("Som indisponível", str(erro), parent=janela)
         desenhar()
-        tarefa = janela.after(1, executar_quadro)
+        agora = perf_counter()
+        proximo_quadro = max(agora, proximo_quadro + 1 / 60.1)
+        atraso = round((proximo_quadro - agora) * 1000)
+        tarefa = janela.after(atraso, executar_quadro) if atraso else janela.after_idle(executar_quadro)
 
     def alternar_execucao():
-        nonlocal tarefa
+        nonlocal tarefa, proximo_quadro
         if tarefa is not None:
             janela.after_cancel(tarefa)
             tarefa = None
@@ -111,6 +119,7 @@ def criar_janela():
             except OSError as erro:
                 messagebox.showwarning("Som indisponível", str(erro), parent=janela)
             leitura.pack_forget()
+            proximo_quadro = perf_counter()
             executar_quadro()
         else:
             audio.stop()
