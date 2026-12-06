@@ -11,6 +11,7 @@ class CPU:
         self.status = U | I
         self.pc = 0
         self.cycles = 7
+        self.defer_nmi = False
         self.prg_loaded = bus is not None
 
     def fetch(self):
@@ -84,10 +85,28 @@ class CPU:
     def write(self, address, value):
         self.memory[address] = value
 
+    def run_frame(self):
+        ppu = self.memory.ppu
+        apu = self.memory.apu
+        frame = ppu.frame
+        while ppu.frame == frame:
+            start = self.pc
+            op = self.step()
+            # JMP para si mesmo em ROM fixa: cada repetição custa três ciclos.
+            # Pare antes de mudar de linha ou de atender uma interrupção.
+            if (op == "JMP" and self.pc == start and 0x8000 <= start <= 0xfffd
+                    and self.memory[start] == 0x4c and self.status & I
+                    and not ppu.nmi and ppu.dot > 0):
+                repeats = (339 - ppu.dot) // 9
+                if repeats > 0:
+                    self.cycles += repeats * 3
+                    ppu.tick(repeats * 9)
+                    apu.tick(repeats * 3)
+
     def step(self, log=None):
         ppu = self.memory.ppu if self.prg_loaded else None
         apu = self.memory.apu if self.prg_loaded else None
-        if ppu and (ppu.nmi or (not self.status & I and (apu.frame_irq or apu.dmc_irq))):
+        if ppu and not self.defer_nmi and (ppu.nmi or (not self.status & I and (apu.frame_irq or apu.dmc_irq))):
             vector = 0xfffa if ppu.nmi else 0xfffe
             ppu.nmi = False
             self.push(self.pc >> 8)
@@ -98,19 +117,20 @@ class CPU:
             self.cycles += 7
             ppu.tick(21)
             apu.tick(7)
+        self.defer_nmi = False
         start = self.pc
         opcode = self.memory[start]
         if opcode not in OPCODES:
             raise ValueError(f"Opcode ${opcode:02X} sem suporte em ${start:04X}.")
         op, mode = OPCODES[opcode]
-        self.fetch()
+        self.pc = (start + 1) & 0xffff
         address = mode(self) if mode else None
         next_pc = self.pc
         cycles = instruction_cycles(self, op, mode, address, start)
         if log is not None:
             from trace_nes import format_line
             log.write(format_line(self, start, op, mode, address) + "\n")
-        if op in ("ASL", "LSR", "ROL", "ROR", "INC", "DEC", *COMBINED):
+        if op in MODIFY_OPS:
             shift = COMBINED.get(op, (op, None))[0]
             value = self.a if address is None else self.memory[address]
             carry = self.status & C
@@ -209,7 +229,12 @@ class CPU:
                 self.cycles += stall
                 cycles += stall
                 self.memory.dma_pending = False
-            ppu.tick(cycles * 3)
+            # A CPU consulta as interrupções antes do último ciclo da instrução.
+            # Uma borda tardia só será atendida após a instrução seguinte.
+            ppu.tick(cycles * 3 - 3)
+            pending = ppu.nmi
+            ppu.tick(3)
+            self.defer_nmi = ppu.nmi and not pending
             apu.tick(cycles)
         return OPCODES[opcode][0]
 
@@ -246,6 +271,7 @@ register(None, "18:CLC 38:SEC 58:CLI 78:SEI D8:CLD F8:SED B8:CLV")
 
 COMBINED = dict(SLO=("ASL", "ORA"), RLA=("ROL", "AND"), SRE=("LSR", "EOR"),
                 RRA=("ROR", "ADC"), DCP=("DEC", "CMP"), ISB=("INC", "SBC"))
+MODIFY_OPS = frozenset(("ASL", "LSR", "ROL", "ROR", "INC", "DEC", *COMBINED))
 register(None, "E8:INX C8:INY CA:DEX 88:DEY 0A:ASL 4A:LSR 2A:ROL 6A:ROR")
 register(CPU.immediate, "C9:CMP E0:CPX C0:CPY")
 register(CPU.zero_page, "C5:CMP E4:CPX C4:CPY 06:ASL 46:LSR 26:ROL 66:ROR E6:INC C6:DEC")
