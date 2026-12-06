@@ -86,15 +86,18 @@ class CPU:
 
     def step(self, log=None):
         ppu = self.memory.ppu if self.prg_loaded else None
-        if ppu and ppu.nmi:
+        apu = self.memory.apu if self.prg_loaded else None
+        if ppu and (ppu.nmi or (not self.status & I and (apu.frame_irq or apu.dmc_irq))):
+            vector = 0xfffa if ppu.nmi else 0xfffe
             ppu.nmi = False
             self.push(self.pc >> 8)
             self.push(self.pc)
             self.push((self.status | U) & ~B)
             self.flag(I, True)
-            self.pc = self.pointer(0xfffa)
+            self.pc = self.pointer(vector)
             self.cycles += 7
             ppu.tick(21)
+            apu.tick(7)
         start = self.pc
         opcode = self.memory[start]
         if opcode not in OPCODES:
@@ -207,6 +210,7 @@ class CPU:
                 cycles += stall
                 self.memory.dma_pending = False
             ppu.tick(cycles * 3)
+            apu.tick(cycles)
         return OPCODES[opcode][0]
 
 

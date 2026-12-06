@@ -2,6 +2,7 @@
 
 from ppu import PPU
 from controller import Controller
+from apu import APU
 
 
 class Bus:
@@ -11,7 +12,7 @@ class Bus:
         self.ppu = PPU(cartridge)
         self.controllers = (Controller(), Controller())
         self.dma_pending = False
-        self.io_registers = bytearray(0x18)
+        self.apu = APU(cartridge)
 
     def __getitem__(self, address):
         if not 0 <= address < 0x10000:
@@ -22,8 +23,8 @@ class Bus:
             return self.ppu.register_read(address & 7)
         if address in (0x4016, 0x4017):
             return 0x40 | self.controllers[address - 0x4016].read()
-        if address < 0x4018:
-            return self.io_registers[address - 0x4000]
+        if address == 0x4015:
+            return self.apu.status()
         if address >= 0x6000:
             return self.cartridge.cpu_read(address)
         return 0
@@ -43,6 +44,6 @@ class Bus:
             for controller in self.controllers:
                 controller.write(value)
         elif address < 0x4018:
-            self.io_registers[address - 0x4000] = value
+            self.apu.write(address, value)
         elif address >= 0x6000:
             self.cartridge.cpu_write(address, value)

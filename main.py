@@ -7,6 +7,7 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from cartridge import carregar_rom
+from audio import Audio
 from controller import BUTTONS, DEFAULT_KEYS
 from ppu import RGB
 
@@ -27,6 +28,8 @@ def criar_janela():
 
     arquivo = adicionar_menu("Arquivo")
     cpu = None
+    audio = Audio()
+    janela.bind("<Destroy>", lambda event: audio.stop() if event.widget is janela else None, add="+")
     config = Path(__file__).with_name("controles.json")
     teclas = list(DEFAULT_KEYS)
     if config.exists():
@@ -87,8 +90,13 @@ def criar_janela():
                 cpu.step()
         except ValueError as erro:
             rodando.set(False)
+            alternar_execucao()
             mostrar_cpu(str(erro))
             return
+        if audio.error:
+            erro = audio.error
+            audio.error = None
+            messagebox.showwarning("Som indisponível", str(erro), parent=janela)
         desenhar()
         tarefa = janela.after(1, executar_quadro)
 
@@ -98,9 +106,14 @@ def criar_janela():
             janela.after_cancel(tarefa)
             tarefa = None
         if rodando.get():
+            try:
+                audio.start(cpu.memory.apu)
+            except OSError as erro:
+                messagebox.showwarning("Som indisponível", str(erro), parent=janela)
             leitura.pack_forget()
             executar_quadro()
         else:
+            audio.stop()
             leitura.pack(side="bottom")
     caminho_log = Path(__file__).with_name("nestest.log")
     painel = tk.StringVar()
@@ -165,7 +178,25 @@ def criar_janela():
         )
 
     som = adicionar_menu("Som")
-    som.add_command(label="Volume", state=tk.DISABLED)
+    volume = tk.IntVar(value=35)
+    mudo = tk.BooleanVar(value=False)
+
+    def ajustar_volume(*args):
+        audio.volume = 0 if mudo.get() else volume.get() / 100
+
+    def abrir_volume():
+        dialogo = tk.Toplevel(janela)
+        dialogo.title("Volume")
+        dialogo.transient(janela)
+        dialogo.resizable(False, False)
+        tk.Scale(dialogo, from_=0, to=100, orient="horizontal", length=240,
+                 variable=volume, label="Volume (%)").pack(padx=16, pady=10)
+        ttk.Checkbutton(dialogo, text="Sem som", variable=mudo).pack(pady=(0, 12))
+
+    volume.trace_add("write", ajustar_volume)
+    mudo.trace_add("write", ajustar_volume)
+    som.add_command(label="Volume…", command=abrir_volume)
+    som.add_checkbutton(label="Sem som", variable=mudo)
 
     opcoes = adicionar_menu("Opções")
     def configurar_controles():
