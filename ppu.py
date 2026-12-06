@@ -147,7 +147,7 @@ class PPU:
     def background(self):
         if not self.mask & 8:
             return bytes(256)
-        key = (self.v, self.fine_x, self.ctrl & 16, self.mask & 2)
+        key = (self.cart.chr_bank, self.v, self.fine_x, self.ctrl & 16, self.mask & 2)
         cached = self.background_cache.get(key)
         if cached is not None:
             return cached
