@@ -106,7 +106,8 @@ class CPU:
     def step(self, log=None):
         ppu = self.memory.ppu if self.prg_loaded else None
         apu = self.memory.apu if self.prg_loaded else None
-        if ppu and not self.defer_nmi and (ppu.nmi or (not self.status & I and (apu.frame_irq or apu.dmc_irq))):
+        irq = apu and not self.status & I and (apu.frame_irq or apu.dmc_irq or self.memory.cartridge.irq)
+        if ppu and not self.defer_nmi and (ppu.nmi or irq):
             vector = 0xfffa if ppu.nmi else 0xfffe
             ppu.nmi = False
             self.push(self.pc >> 8)

@@ -1,4 +1,4 @@
-"""Cartuchos iNES NROM e CNROM."""
+"""Cartuchos iNES NROM, CNROM e MMC3."""
 
 from pathlib import Path
 
@@ -6,6 +6,9 @@ from bus import Bus
 from cpu import CPU
 from mappers.nrom import NROM
 from mappers.cnrom import CNROM
+from mappers.mmc3 import MMC3
+
+MAPPERS = {0: NROM, 3: CNROM, 4: MMC3}
 
 
 def read_exact(stream, size):
@@ -23,9 +26,12 @@ def carregar_cartucho(caminho):
         if header[7] & 0x0C == 8:
             raise ValueError("O formato NES 2.0 ainda não é suportado.")
         mapper = (header[6] >> 4) | (header[7] & 0xF0)
-        if mapper not in (0, 3):
-            raise ValueError(f"Mapper {mapper} sem suporte. Use NROM (0) ou CNROM (3).")
-        if header[4] not in (1, 2):
+        if mapper not in MAPPERS:
+            raise ValueError(f"Mapper {mapper} sem suporte. Use NROM (0), CNROM (3) ou MMC3 (4).")
+        if mapper == 4:
+            if not 2 <= header[4] <= 32 or header[5] > 32:
+                raise ValueError("MMC3 requer 32 a 512 KiB de PRG e até 256 KiB de CHR.")
+        elif header[4] not in (1, 2):
             raise ValueError("A PRG-ROM deve ter 16 ou 32 KiB.")
         if mapper == 0 and header[5] > 1:
             raise ValueError("NROM suporta apenas um banco de CHR-ROM.")
@@ -37,7 +43,7 @@ def carregar_cartucho(caminho):
         mirroring = "vertical" if header[6] & 1 else "horizontal"
         if header[6] & 8:
             mirroring = "four-screen"
-        cartucho = CNROM if mapper == 3 else NROM
+        cartucho = MAPPERS[mapper]
         return cartucho(prg, chr_data, trainer, mirroring)
 
 

@@ -23,6 +23,8 @@ def decode_row(low, high):
 class PPU:
     def __init__(self, cart):
         self.cart = cart
+        self.clock_irq = getattr(cart, "clock_irq", None)
+        self.irq_dots = []
         self.background_cache = {}
         self.tables = bytearray(4096 if cart.mirroring == "four-screen" else 2048)
         self.palette = bytearray(32)
@@ -147,7 +149,7 @@ class PPU:
     def background(self):
         if not self.mask & 8:
             return bytes(256)
-        key = (self.cart.chr_bank, self.v, self.fine_x, self.ctrl & 16, self.mask & 2)
+        key = (self.cart.chr_bank, self.cart.mirroring, self.v, self.fine_x, self.ctrl & 16, self.mask & 2)
         cached = self.background_cache.get(key)
         if cached is not None:
             return cached
@@ -224,6 +226,26 @@ class PPU:
         y = 0 if y in (29, 31) else y + 1
         self.v = (self.v & ~0x73e0) | (y << 5)
 
+    def schedule_irq_edges(self):
+        # Aproxima as subidas de A12 pelos acessos a padrões dos oito sprites
+        # da próxima linha e pelo retorno às buscas do fundo no ciclo 325.
+        background = bool(self.ctrl & 16)
+        if self.ctrl & 32:
+            sprites = []
+            for i in range(0, 256, 4):
+                if 0 <= self.scanline - self.oam[i] < 16:
+                    sprites.append(bool(self.oam[i + 1] & 1))
+                    if len(sprites) == 8:
+                        break
+            sprites.extend([True] * (8 - len(sprites)))
+        else:
+            sprites = [bool(self.ctrl & 8)] * 8
+        previous = background
+        for index, high in enumerate([*sprites, background]):
+            if high and not previous:
+                self.irq_dots.append(261 + 8 * index)
+            previous = high
+
     def tick(self, dots):
         while dots:
             # Avança até o próximo evento observável desta linha.
@@ -240,12 +262,18 @@ class PPU:
                 event = max(280, self.dot + 1)
             else:
                 event = end
+            if self.irq_dots:
+                event = min(event, self.irq_dots[0])
             distance = event - self.dot
             if dots < distance:
                 self.dot += dots
                 return
             self.dot = event
             dots -= distance
+            if self.irq_dots and self.dot == self.irq_dots[0]:
+                self.irq_dots.pop(0)
+                if self.mask & 24:
+                    self.clock_irq()
             if self.dot == end:
                 self.dot = 0
                 self.scanline += 1
@@ -267,6 +295,8 @@ class PPU:
                 if self.dot == 256:
                     self.increment_y()
                 elif self.dot == 257:
+                    if self.clock_irq:
+                        self.schedule_irq_edges()
                     self.v = (self.v & ~0x41f) | (self.t & 0x41f)
                 elif self.scanline == 261 and 280 <= self.dot <= 304:
                     self.v = (self.v & ~0x7be0) | (self.t & 0x7be0)
