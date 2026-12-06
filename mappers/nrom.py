@@ -1,5 +1,6 @@
 class NROM:
     chr_bank = 0
+    irq = False
 
     def __init__(self, prg, chr_data, trainer, mirroring):
         self.prg_rom = prg
